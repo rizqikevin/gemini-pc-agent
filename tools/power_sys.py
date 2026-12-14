@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -64,6 +66,21 @@ def register(mcp) -> None:
                 return "ERROR: SetThreadExecutionState failed"
             return f"OK: sleep prevention {'ENABLED' if enabled else 'DISABLED'} (keep_display_on={keep_display_on})"
 
+        if pos.IS_MACOS:
+            if _INHIBIT_PROC is not None and _INHIBIT_PROC.poll() is None:
+                _INHIBIT_PROC.terminate()
+                try:
+                    _INHIBIT_PROC.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    _INHIBIT_PROC.kill()
+                    _INHIBIT_PROC.wait(timeout=3)
+            _INHIBIT_PROC = None
+            if enabled:
+                # -w bounds the assertion to this server's lifetime even after a crash.
+                cmd = ["/usr/bin/caffeinate", "-di" if keep_display_on else "-i", "-w", str(os.getpid())]
+                _INHIBIT_PROC = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return f"OK: sleep prevention {'ENABLED' if enabled else 'DISABLED'} via caffeinate (keep_display_on={keep_display_on})"
+
         if enabled:
             if _INHIBIT_PROC is not None and _INHIBIT_PROC.poll() is None:
                 return f"OK: sleep prevention already ENABLED (pid={_INHIBIT_PROC.pid})"
@@ -97,6 +114,15 @@ def register(mcp) -> None:
             saver = "ON" if st.SystemStatusFlag == 1 else "OFF"
             return f"power: {ac}\nbattery: {pct}\nremaining: {mins}\nbattery_saver: {saver}"
 
+        if pos.IS_MACOS:
+            proc = subprocess.run(["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True, timeout=5)
+            if proc.returncode:
+                return f"ERROR: pmset failed: {proc.stderr.strip()}"
+            output = proc.stdout.strip()
+            if not re.search(r"\d+%", output):
+                return "power: AC Power (desktop / no battery)\nbattery: none"
+            return output
+
         ps_root = Path("/sys/class/power_supply")
         if not ps_root.exists():
             return "power: Unknown\nbattery: unavailable (/sys/class/power_supply missing)"
@@ -125,6 +151,27 @@ def register(mcp) -> None:
             else:
                 _press_vk(VK_VOLUME_DOWN, steps)
             return f"OK: volume {action}" + (f" ({steps} steps)" if action != "mute" else "")
+
+        if pos.IS_MACOS:
+            script = """on run argv
+set actionName to item 1 of argv
+set delta to (item 2 of argv) as integer
+set settings to get volume settings
+if actionName is "mute" then
+    set volume output muted (not (output muted of settings))
+else
+    set currentVolume to output volume of settings
+    if actionName is "down" then set delta to -delta
+    set nextVolume to currentVolume + delta
+    if nextVolume > 100 then set nextVolume to 100
+    if nextVolume < 0 then set nextVolume to 0
+    set volume output volume nextVolume
+end if
+end run"""
+            if action not in ("up", "down", "mute"):
+                return "ERROR: action must be up, down, or mute"
+            proc = subprocess.run(["/usr/bin/osascript", "-e", script, action, str(steps * 2)], capture_output=True, text=True, timeout=5)
+            return f"OK: volume {action}" if proc.returncode == 0 else f"ERROR: {proc.stderr.strip()}"
 
         pct = min(100, steps * 2)
         env = pos.gui_env()
@@ -160,10 +207,19 @@ def register(mcp) -> None:
     @mcp.tool(annotations=RW, structured_output=False)
     def lock_screen() -> str:
         """Lock the desktop session immediately."""
-        security.audit_log("lock_screen", "LockWorkStation" if pos.IS_WINDOWS else "loginctl")
+        security.audit_log("lock_screen", "LockWorkStation" if pos.IS_WINDOWS else "macos_lock" if pos.IS_MACOS else "loginctl")
         if pos.IS_WINDOWS:
             ok = ctypes.windll.user32.LockWorkStation()
             return "OK: screen locked" if ok else "ERROR: LockWorkStation failed"
+
+        if pos.IS_MACOS:
+            if not pos.macos_permissions().get("accessibility"):
+                return "ERROR: Enable Accessibility for the Python host in System Settings > Privacy & Security before locking the screen."
+            proc = subprocess.run(
+                ["/usr/bin/osascript", "-e", 'tell application "System Events" to key code 12 using {control down, command down}'],
+                capture_output=True, text=True, timeout=5,
+            )
+            return "OK: lock-screen shortcut sent" if proc.returncode == 0 else f"ERROR: {proc.stderr.strip()} (check macOS Automation permission for System Events)"
 
         env = pos.gui_env()
         for cmd in (

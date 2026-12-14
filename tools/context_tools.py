@@ -241,11 +241,17 @@ def _detect_runtime_environment() -> dict[str, Any]:
 
     platform_notes = [
         f"Active execution host is {sys_name} ({platform.machine() or 'unknown'}); do not assume another OS.",
-        "This repository is cross-platform (Windows + Linux); keep runtime actions aligned with the active execution host.",
+        "This repository is cross-platform (Windows + Linux + macOS); keep runtime actions aligned with the active execution host.",
     ]
     if not pos.IS_WINDOWS:
         platform_notes.append(
             "Windows-only UI Automation tools (inspect_ui, click_element) are unavailable on non-Windows hosts."
+        )
+    if pos.IS_MACOS:
+        platform_notes.append(
+            "macOS desktop control requires Accessibility permission; screenshots require Screen Recording. "
+            "Window actions may also require Automation permission for System Events. "
+            "Use the reported live capabilities; do not attempt to bypass macOS privacy permissions."
         )
     if disp.get("session_type") == "headless":
         platform_notes.append(

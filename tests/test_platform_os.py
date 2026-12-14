@@ -43,7 +43,7 @@ def main() -> int:
     disp = pos.detect_display_env()
     check(
         "detect_display_env valid session_type",
-        disp.get("session_type") in ("windows", "wayland", "x11", "headless"),
+        disp.get("session_type") in ("windows", "wayland", "x11", "macos", "headless"),
         str(disp),
     )
     if pos.IS_LINUX and Path("/tmp/.X11-unix/X0").exists() and not os.environ.get("WAYLAND_DISPLAY"):
@@ -112,6 +112,8 @@ def main() -> int:
     pdeny = pos.default_path_denylist()
     if pos.IS_WINDOWS:
         check("default_path_denylist Windows", "C:\\Windows\\System32" in pdeny and "secret-token.txt" in pdeny)
+    elif pos.IS_MACOS:
+        check("default_path_denylist macOS", "/System" in pdeny and ".ssh" in pdeny and "secret-token.txt" in pdeny)
     else:
         check("default_path_denylist POSIX", "/etc/shadow" in pdeny and ".ssh" in pdeny and "secret-token.txt" in pdeny)
 

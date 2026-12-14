@@ -164,7 +164,9 @@ async def run_phase0_checks() -> int:
     prod_before = _snapshot_production_state()
 
     with tempfile.TemporaryDirectory() as td:
-        tdp = Path(td)
+        # Darwin's temporary directory starts at /var, a symlink to /private/var.
+        # Use a canonical fixture for the positive path, keeping symlink checks strict.
+        tdp = Path(td).resolve()
         with _isolated_runtime_env(tdp) as env:
             fake_mcp_token = env["config"].parent / "secret-token.txt"
             fake_admin_token = env["config"].parent / "admin-token.txt"
@@ -275,7 +277,7 @@ async def run_phase0_checks() -> int:
             check("AC6: Memory file inside BASE_DIR blocked", not ok, f"got ok={ok} msg={msg}")
 
             # Memory file outside BASE_DIR should work (if not under dangerous path)
-            outside_mem = test_root.parent / "outside_memory.md"
+            outside_mem = test_root.parent / f"{test_root.name}_outside_memory.md"
             outside_mem.write_text("test")
             ok, msg = security.check_path_access(str(outside_mem), tool_name="memory_write", config_data={
                 "features": {"memory_file": str(outside_mem)}

@@ -58,11 +58,12 @@ def detect_platform_capabilities(
     which_fn: Callable[[str], str | None] | None = None,
     has_module_fn: Callable[[str], bool] | None = None,
     autostart_backend: str | None = None,
+    macos_permissions: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Detect active platform & desktop capabilities with optional test overrides."""
     is_win = pos.IS_WINDOWS if is_windows is None else bool(is_windows)
     is_lin = pos.IS_LINUX if is_linux is None else bool(is_linux)
-    is_mac = pos.IS_MACOS if is_macos is None else bool(is_macos)
+    is_mac = (pos.IS_MACOS if is_macos is None else bool(is_macos)) and not (is_win or is_lin)
     disp = pos.detect_display_env() if display_env is None else dict(display_env)
     which = shutil.which if which_fn is None else which_fn
     has_mod = _default_has_module if has_module_fn is None else has_module_fn
@@ -81,7 +82,8 @@ def detect_platform_capabilities(
         os_label = platform.system() or "Unknown"
 
     display_server = str(disp.get("session_type") or ("windows" if is_win else "headless")).lower()
-    has_display = True if is_win else (display_server in ("x11", "wayland") or is_mac)
+    has_display = True if is_win else display_server in ("x11", "wayland", "macos")
+    permissions = (macos_permissions if macos_permissions is not None else pos.macos_permissions()) if is_mac else {}
 
     uia = bool(is_win)
 
@@ -91,7 +93,7 @@ def detect_platform_capabilities(
         clipboard_backend = "windows"
     elif is_mac:
         has_pb = bool(which("pbcopy") and which("pbpaste"))
-        clipboard = has_pb
+        clipboard = has_pb and has_display
         clipboard_backend = "pbcopy" if has_pb else "none"
     else:
         if display_server == "wayland" and which("wl-copy") and which("wl-paste"):
@@ -114,6 +116,9 @@ def detect_platform_capabilities(
     elif not has_display:
         screenshot = False
         screenshot_backend = "none"
+    elif is_mac:
+        screenshot = bool(has_mod("PIL") and has_mod("Quartz") and permissions.get("screen_recording", False))
+        screenshot_backend = "quartz_pillow" if screenshot else "none"
     elif display_server == "wayland" and which("grim"):
         screenshot = True
         screenshot_backend = "grim"
@@ -136,6 +141,8 @@ def detect_platform_capabilities(
     # Mouse & keyboard injection
     if is_win:
         mouse_keyboard = True
+    elif is_mac:
+        mouse_keyboard = bool(has_display and has_mod("pyautogui") and permissions.get("accessibility", False))
     else:
         mouse_keyboard = bool(display_server == "x11" and has_mod("pyautogui"))
 
@@ -146,6 +153,9 @@ def detect_platform_capabilities(
     elif not has_display:
         window_management = False
         window_backend = "none"
+    elif is_mac:
+        window_management = bool(has_mod("Quartz") and which("osascript") and permissions.get("accessibility", False) and permissions.get("screen_recording", False))
+        window_backend = "quartz_applescript" if window_management else "none"
     elif which("wmctrl"):
         window_management = True
         window_backend = "wmctrl"
@@ -175,6 +185,8 @@ def detect_platform_capabilities(
         auto_backend = autostart_backend
     elif is_win:
         auto_backend = "windows_startup"
+    elif is_mac:
+        auto_backend = "launchd"
     else:
         auto_backend = "systemd_user" if which("systemctl") else "xdg_autostart"
 
@@ -195,6 +207,7 @@ def detect_platform_capabilities(
         "notifications": notifications,
         "notification_backend": notification_backend,
         "autostart_backend": auto_backend,
+        "permissions": permissions,
     }
 
 
@@ -213,9 +226,13 @@ def is_tool_available(tool_name: str, caps: dict[str, Any] | None = None) -> tup
         return True, ""
     os_lbl = cap_map.get("os_label", "Unknown")
     disp = cap_map.get("display_server", "unknown")
+    hint = ""
+    if cap_map.get("os_family") == "macos" and req_cap in ("screenshot", "mouse_keyboard", "window_management"):
+        permission = "Screen Recording" if req_cap == "screenshot" else "Accessibility, Screen Recording, and Automation for System Events" if req_cap == "window_management" else "Accessibility"
+        hint = f" Enable {permission} for the process hosting Python in System Settings > Privacy & Security, then restart the agent."
     return (
         False,
-        f"Tool '{tool_name}' is unavailable on this host ({os_lbl} / {disp}: missing capability '{req_cap}').",
+        f"Tool '{tool_name}' is unavailable on this host ({os_lbl} / {disp}: missing capability '{req_cap}').{hint}",
     )
 
 

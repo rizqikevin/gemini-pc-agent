@@ -199,3 +199,44 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then VENV_PY=".venv/Scripts/python.exe"; else VENV_PY=".venv/bin/python"; fi
           "$VENV_PY" -m pytest tests/test_browser_ssrf_runtime.py -v
+
+  macos:
+    name: macOS native port (Python ${{ matrix.python-version }})
+    runs-on: macos-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout exact ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install runtime and test dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          .venv/bin/python -m pip install "pytest==9.2.0" "websockets==17.4"
+      - name: Validate Apple Bash scripts and Python sources
+        run: |
+          for script in *.sh; do /bin/bash -n "$script"; done
+          .venv/bin/python -m py_compile *.py tools/*.py tests/*.py
+      - name: Test native adapters and setup without permission prompts
+        run: |
+          .venv/bin/python -m unittest discover -s tests -p 'test_macos_*.py' -v
+      - name: Run isolated core and security regressions
+        run: |
+          for suite in tests/test_doctor.py tests/test_process_supervisor.py tests/test_file_writing_compat.py tests/test_package1_fresh_install.py tests/test_phase0_security.py tests/test_phase8_context.py tests/test_auth.py tests/test_oauth21.py tests/test_egress_proxy_http.py tests/test_egress_proxy_resource.py; do
+            .venv/bin/python -u "$suite"
+          done
+      - name: Install browser and test SSRF protection
+        run: |
+          .venv/bin/python -m playwright install chromium
+          .venv/bin/python -m pytest tests/test_browser_ssrf_runtime.py -v

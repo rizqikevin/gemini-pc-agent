@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Gemini PC Agent - Start / Restart / Status / Stop (Linux)
+#  Gemini PC Agent - Start / Restart / Status / Stop (Linux / macOS)
 # =============================================================================
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
+# The App Store / standalone Tailscale application need not install a PATH shim.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  export PATH="$PATH:/Applications/Tailscale.app/Contents/MacOS:$HOME/Applications/Tailscale.app/Contents/MacOS"
+fi
+
 VENV_PY="$ROOT/.venv/bin/python"
 if [[ ! -x "$VENV_PY" ]]; then
-  VENV_PY="$(command -v python3 || true)"
+  VENV_PY=""
+  for candidate in "${GPA_PYTHON:-python3.12}" python3.13 python3.11 python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)' 2>/dev/null; then
+      VENV_PY="$(command -v "$candidate")"
+      break
+    fi
+  done
 fi
 
 MODE=""
@@ -120,18 +132,22 @@ print(c["tunnel"]["expose"])
 print(c["tunnel"].get("https_port", 443))
 print("1" if c["tunnel"].get("force_overwrite", False) else "0")
 print(c.get("auth", {}).get("mode", "oauth"))
-' 2>/dev/null || printf "8767\n8768\n1\ntailscale\npublic\n443\n0\noauth\n"
+' 2>/dev/null || printf "8767\n8768\n1\ntailscale\nprivate\n443\n0\noauth\n"
   else
-    printf "8767\n8768\n1\ntailscale\npublic\n443\n0\noauth\n"
+    printf "8767\n8768\n1\ntailscale\nprivate\n443\n0\noauth\n"
   fi
 }
 
-mapfile -t CFG_LINES < <(read_cfg_defaults)
+# macOS ships Bash 3.2, which has no mapfile/readarray builtin.
+CFG_LINES=()
+while IFS= read -r cfg_line; do
+  CFG_LINES+=("$cfg_line")
+done < <(read_cfg_defaults)
 PORT="${PORT:-${CFG_LINES[0]:-8767}}"
 ADMIN_PORT="${ADMIN_PORT:-${CFG_LINES[1]:-8768}}"
 ADMIN_ENABLED="${ADMIN_ENABLED:-${CFG_LINES[2]:-1}}"
 MODE="${MODE:-${CFG_LINES[3]:-tailscale}}"
-EXPOSE="${EXPOSE:-${CFG_LINES[4]:-public}}"
+EXPOSE="${EXPOSE:-${CFG_LINES[4]:-private}}"
 HTTPS_PORT="${HTTPS_PORT:-${CFG_LINES[5]:-443}}"
 FORCE_OVERWRITE="${FORCE_OVERWRITE:-${CFG_LINES[6]:-0}}"
 AUTH_MODE="${AUTH_MODE:-${CFG_LINES[7]:-oauth}}"
@@ -143,6 +159,15 @@ case "$HTTPS_PORT" in
     exit 1
     ;;
 esac
+
+tailscale_available() {
+  command -v tailscale >/dev/null 2>&1 || {
+    [[ "$(uname -s)" == "Darwin" ]] && {
+      [[ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]] ||
+      [[ -x "$HOME/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]]
+    }
+  }
+}
 
 stop_processes() {
   # Stop matching processes scoped to this project directory without touching Tailscale
@@ -183,7 +208,7 @@ stop_processes() {
 stop_all() {
   stop_processes
 
-  if [[ -n "$VENV_PY" && -f "$ROOT/tailscale_manager.py" ]] && command -v tailscale >/dev/null 2>&1; then
+  if [[ -n "$VENV_PY" && -f "$ROOT/tailscale_manager.py" ]] && tailscale_available; then
     "$VENV_PY" "$ROOT/tailscale_manager.py" --teardown --https-port "$HTTPS_PORT" --target-port "$PORT" >/dev/null 2>&1 || true
   fi
 }
@@ -203,9 +228,9 @@ except Exception:
 }
 
 show_status() {
-  local node_name="LinuxPCAgent"
+  local node_name="PCAgent"
   if [[ -n "$VENV_PY" && -f "$ROOT/config.py" ]]; then
-    node_name="$("$VENV_PY" -c 'import config as cfg; print(cfg.get_node_name())' 2>/dev/null || echo "LinuxPCAgent")"
+    node_name="$("$VENV_PY" -c 'import config as cfg; print(cfg.get_node_name())' 2>/dev/null || echo "PCAgent")"
   fi
 
   local hb_info="MISSING / DEAD"
@@ -279,6 +304,9 @@ if p.scheme in ("http", "https") and p.hostname:
 
 copy_clipboard() {
   local text="$1"
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v pbcopy >/dev/null 2>&1; then
+    printf '%s' "$text" | pbcopy 2>/dev/null && return 0
+  fi
   local disp="${DISPLAY:-}"
   local way="${WAYLAND_DISPLAY:-}"
   if [[ -z "$disp" && -z "$way" && -S "/tmp/.X11-unix/X0" ]]; then
@@ -318,7 +346,7 @@ if [[ "$MCP_MAJOR" != "1" ]]; then
   exit 1
 fi
 
-if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
+if [[ "$MODE" == "tailscale" ]] && tailscale_available; then
   APPLY_ARGS=(--apply --https-port "$HTTPS_PORT" --target-port "$PORT" --expose "$EXPOSE")
   if [[ "$FORCE_OVERWRITE" == "1" ]]; then
     APPLY_ARGS+=(--force-overwrite)
@@ -348,16 +376,27 @@ rt = {
     "https_port": int(sys.argv[3]),
     "force_overwrite": sys.argv[4] == "1",
     "target": int(sys.argv[5]),
-    "token": sys.argv[6],
+    "token": Path(sys.argv[6]).read_text(encoding="utf-8").strip() if Path(sys.argv[6]).is_file() else "",
     "port": int(sys.argv[5]),
     "admin_enabled": sys.argv[7] == "1",
     "admin_port": int(sys.argv[8]),
 }
 Path(sys.argv[9]).write_text(json.dumps(rt, indent=2) + "\n", encoding="utf-8")
-' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$TOKEN" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
+' "$MODE" "$EXPOSE" "$HTTPS_PORT" "$FORCE_OVERWRITE" "$PORT" "$ROOT/secret-token.txt" "$ADMIN_ENABLED" "$ADMIN_PORT" "$ROOT/logs/runtime.json"
 
-nohup "$VENV_PY" "$ROOT/watchdog.py" >> "$ROOT/logs/watchdog.out.log" 2>> "$ROOT/logs/watchdog.err.log" < /dev/null &
-WD_PID=$!
+# Detach from the launching terminal's process group, including on macOS
+# where a standalone setsid command is not provided.
+WD_PID="$("$VENV_PY" - <<'PY'
+import subprocess, sys
+from pathlib import Path
+root = Path.cwd()
+with (root / "logs/watchdog.out.log").open("ab") as out, (root / "logs/watchdog.err.log").open("ab") as err:
+    child = subprocess.Popen([sys.executable, str(root / "watchdog.py")],
+                             stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                             start_new_session=True)
+    print(child.pid)
+PY
+)"
 
 # Wait for MCP /health (up to 15s)
 MCP_READY=0
@@ -380,7 +419,7 @@ if [[ "$ADMIN_ENABLED" == "1" ]]; then
 fi
 
 PUB_BASE=""
-if [[ "$MODE" == "tailscale" ]] && command -v tailscale >/dev/null 2>&1; then
+if [[ "$MODE" == "tailscale" ]] && tailscale_available; then
   PUB_BASE="$("$VENV_PY" "$ROOT/tailscale_manager.py" --public-url --https-port "$HTTPS_PORT" --target-port "$PORT" --expose "$EXPOSE" 2>/dev/null || true)"
 elif [[ "$MODE" == "cloudflare" ]]; then
   for _ in $(seq 1 25); do

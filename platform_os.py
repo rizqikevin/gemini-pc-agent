@@ -11,6 +11,7 @@ import csv
 import ctypes
 import io
 import os
+import plistlib
 import re
 import shutil
 import signal
@@ -156,6 +157,10 @@ def detect_display_env() -> dict[str, str]:
     if IS_WINDOWS:
         return {"session_type": "windows", "display": "", "wayland_display": ""}
 
+    if IS_MACOS:
+        import macos_native
+        return {"session_type": "macos" if macos_native.has_desktop() else "headless", "display": "", "wayland_display": ""}
+
     wayland = os.environ.get("WAYLAND_DISPLAY", "").strip()
     display = os.environ.get("DISPLAY", "").strip()
     xdg = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
@@ -187,7 +192,7 @@ def gui_env() -> dict[str, str]:
     """Return a safe environment for GUI applications with detected X11/Wayland vars."""
     # Start with filtered safe environment
     env = filter_subprocess_env()
-    if IS_WINDOWS:
+    if IS_WINDOWS or IS_MACOS:
         return env
     info = detect_display_env()
     if info["display"] and not env.get("DISPLAY"):
@@ -204,7 +209,7 @@ def gui_env() -> dict[str, str]:
 def ensure_display_env() -> dict[str, str]:
     """Populate DISPLAY / WAYLAND_DISPLAY / XAUTHORITY into os.environ on Linux if missing."""
     info = detect_display_env()
-    if IS_WINDOWS:
+    if IS_WINDOWS or IS_MACOS:
         return info
     if info["display"] and not os.environ.get("DISPLAY"):
         os.environ["DISPLAY"] = info["display"]
@@ -222,6 +227,11 @@ def find_binary(name: str, windows_fallbacks: tuple[str, ...] = ()) -> str | Non
     hit = shutil.which(name)
     if hit:
         return hit
+    if IS_MACOS and name == "tailscale":
+        for base in (Path("/Applications"), Path.home() / "Applications"):
+            candidate = base / "Tailscale.app/Contents/MacOS/Tailscale"
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
     if IS_WINDOWS:
         for fb in windows_fallbacks:
             if fb and Path(fb).exists():
@@ -543,6 +553,9 @@ def _ft_to_int(ft: _FILETIME) -> int:
 
 def cpu_percent() -> float:
     """Return system-wide CPU usage percentage since the previous call."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.cpu_percent()
     global _LAST_WIN_CPU_TIMES, _LAST_LINUX_CPU_TIMES
 
     if IS_WINDOWS:
@@ -585,6 +598,9 @@ def cpu_percent() -> float:
 
 def memory_info() -> dict[str, Any]:
     """Return RAM usage stats: ram_pct, ram_total_gb, ram_free_gb."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.memory_info()
     if IS_WINDOWS:
         mem = _MemStatus()
         mem.dwLength = ctypes.sizeof(_MemStatus)
@@ -639,7 +655,7 @@ def disk_info() -> dict[str, dict[str, Any]]:
         return disks
 
     seen_devs: set[int] = set()
-    for mount in ("/", "/home", "/data"):
+    for mount in (("/",) if IS_MACOS else ("/", "/home", "/data")):
         if os.path.exists(mount):
             try:
                 st = os.stat(mount)
@@ -739,6 +755,9 @@ def terminate_pid(pid: int, *, force: bool = False) -> tuple[bool, str]:
 
 def list_processes(name_filter: str = "", limit: int = 40) -> list[dict[str, Any]]:
     """Return running processes as [{"pid", "name", "mem_kb", "cmd"}]."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.list_processes(name_filter, limit)
     needle = name_filter.strip().lower()
     cap = max(1, min(int(limit), 200))
     out: list[dict[str, Any]] = []
@@ -809,6 +828,9 @@ def list_processes(name_filter: str = "", limit: int = 40) -> list[dict[str, Any
 
 def list_windows() -> list[dict[str, Any]]:
     """Return visible top-level windows with geometry and titles."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.list_windows()
     wins: list[dict[str, Any]] = []
     if IS_WINDOWS:
         try:
@@ -904,6 +926,9 @@ def focus_window(title_filter: str) -> tuple[bool, str]:
     w = _find_window(title_filter)
     if not w:
         return False, f"No window matching {title_filter!r}"
+    if IS_MACOS:
+        import macos_native
+        return macos_native.window_action(w, "focus")
     if IS_WINDOWS:
         obj = w["_obj"]
         try:
@@ -928,6 +953,9 @@ def close_window(title_filter: str) -> tuple[bool, str]:
     w = _find_window(title_filter)
     if not w:
         return False, f"No window matching {title_filter!r}"
+    if IS_MACOS:
+        import macos_native
+        return macos_native.window_action(w, "close")
     if IS_WINDOWS:
         try:
             w["_obj"].close()
@@ -959,6 +987,12 @@ def resize_move_window(
     ny = w["top"] if y is None else int(y)
     nw = w["width"] if width is None else int(width)
     nh = w["height"] if height is None else int(height)
+
+    if IS_MACOS:
+        import macos_native
+        if nw <= 0 or nh <= 0:
+            return False, "Window size must be positive"
+        return macos_native.window_action(w, "resize", nx, ny, nw, nh)
 
     if IS_WINDOWS:
         obj = w["_obj"]
@@ -1001,6 +1035,12 @@ def set_window_state(title_filter: str, state: str) -> tuple[bool, str]:
         return False, f"No window matching {title_filter!r}"
     st = state.lower().strip()
 
+    if IS_MACOS:
+        import macos_native
+        if st not in ("minimize", "maximize", "restore"):
+            return False, "Unsupported window state"
+        return macos_native.window_action(w, st)
+
     if IS_WINDOWS:
         obj = w["_obj"]
         try:
@@ -1038,6 +1078,9 @@ def open_application(target: str) -> tuple[bool, str]:
     target = target.strip()
     if not target:
         return False, "Target cannot be empty"
+    if IS_MACOS:
+        import macos_native
+        return macos_native.open_application(target)
     if IS_WINDOWS:
         resolved = shutil.which(target)
         if resolved:
@@ -1060,6 +1103,9 @@ def open_application(target: str) -> tuple[bool, str]:
 
 def active_window_title() -> str:
     """Return the title of the currently focused desktop window, or empty string."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.active_window_title()
     if IS_WINDOWS:
         try:
             import pygetwindow as gw
@@ -1102,6 +1148,9 @@ def active_window_title() -> str:
 
 def list_monitors() -> list[tuple[int, int, int, int]]:
     """Return list of (left, top, right, bottom) rectangles for connected monitors."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.list_monitors()
     if IS_WINDOWS:
         from ctypes import wintypes
 
@@ -1150,6 +1199,9 @@ def list_monitors() -> list[tuple[int, int, int, int]]:
 
 def take_screenshot_pil(*, bbox: tuple[int, int, int, int] | None = None, all_screens: bool = False):
     """Capture desktop screenshot as a PIL.Image, supporting Windows & Linux (Wayland/X11)."""
+    if IS_MACOS:
+        import macos_native
+        return macos_native.screenshot(bbox=bbox, all_screens=all_screens)
     from PIL import Image as PILImage
     from PIL import ImageGrab
 
@@ -1248,6 +1300,34 @@ def _linux_xdg_autostart_path() -> Path:
     return Path.home() / ".config" / "autostart" / "gemini-pc-agent.desktop"
 
 
+def macos_permissions() -> dict[str, bool]:
+    """Read macOS TCC permissions without opening system permission dialogs."""
+    if not IS_MACOS:
+        return {"accessibility": False, "screen_recording": False}
+    import macos_native
+    return macos_native.permissions()
+
+
+def _macos_autostart_path() -> Path:
+    return Path.home() / "Library/LaunchAgents/io.github.gemini-pc-agent.plist"
+
+
+def build_macos_launch_agent(base_dir: Path) -> str:
+    """Build a next-login LaunchAgent using argv, with no shell interpolation."""
+    base = Path(base_dir).resolve()
+    # start.sh synchronizes runtime configuration and starts supervised children.
+    # RunAtLoad without KeepAlive avoids restart loops around this short launcher.
+    return plistlib.dumps({
+        "Label": "io.github.gemini-pc-agent",
+        "ProgramArguments": ["/bin/bash", str(base / "start.sh")],
+        "WorkingDirectory": str(base),
+        "RunAtLoad": True,
+        "AbandonProcessGroup": True,
+        "LimitLoadToSessionType": "Aqua",
+        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+    }, sort_keys=False).decode("utf-8")
+
+
 def _systemd_quote(value: str | Path) -> str:
     """Quote a filesystem path for systemd ExecStart / WorkingDirectory directives."""
     raw = str(value).replace("\\", "\\\\").replace('"', '\\"')
@@ -1337,6 +1417,9 @@ def linux_linger_status(user: str | None = None) -> str:
 
 def autostart_status(base_dir: Path) -> dict[str, Any]:
     """Return {"enabled": bool, "path": str, "backend": str, ...} for current OS."""
+    if IS_MACOS:
+        p = _macos_autostart_path()
+        return {"enabled": p.exists(), "path": str(p), "backend": "launchd"}
     if IS_WINDOWS:
         p = _windows_autostart_path()
         return {"enabled": p.exists(), "path": str(p), "backend": "windows_startup"}
@@ -1369,6 +1452,18 @@ def autostart_status(base_dir: Path) -> dict[str, Any]:
 def set_autostart(base_dir: Path, enabled: bool) -> dict[str, Any]:
     """Enable or disable OS login autostart cleanly without stopping active services."""
     base = Path(base_dir).resolve()
+    if IS_MACOS:
+        p = _macos_autostart_path()
+        try:
+            if enabled:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_utf8(p, build_macos_launch_agent(base))
+                p.chmod(0o600)
+            else:
+                p.unlink(missing_ok=True)
+            return {"ok": True, "error": "", "note": "Applies at next login; active services were untouched.", **autostart_status(base)}
+        except OSError as exc:
+            return {"ok": False, "error": str(exc), **autostart_status(base)}
     if IS_WINDOWS:
         script = str(base / "install-autostart.ps1")
         flag = "-Install" if enabled else "-Uninstall"
@@ -1440,6 +1535,9 @@ def set_autostart(base_dir: Path, enabled: bool) -> dict[str, Any]:
 
 def default_path_denylist() -> list[str]:
     """Return sensible default sensitive paths for the current OS."""
+    if IS_MACOS:
+        return ["/System", "/private/etc", "/private/var/db", "/dev", ".git", ".ssh",
+                str(Path.home() / "Library/Keychains"), "secret-token.txt", "admin-token.txt", "admin-totp.txt"]
     if IS_WINDOWS:
         return [
             "C:\\Windows\\System32",
@@ -1477,6 +1575,8 @@ def default_command_denylist_regex() -> list[str]:
         r"(?i)\bcipher\s+/w",
         r"(?i)\bformat\s+[a-z]:",
         r"(?i)Remove-Item\b.*-Recurse\b.*[a-z]:\\($|\s|[\"'])",
+        # macOS destructive disk operations
+        r"(?i)\bdiskutil\s+(erase\w*|partition\w*|zeroDisk|secureErase)\b",
         # Linux destructive patterns
         r"(?i)\brm\s+(-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\s+(/($|\s|\"|')|/\*)",
         r"(?i)\bmkfs(\.[a-z0-9]+)?\b",

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Gemini PC Agent - Non-Destructive Linux Autostart Installer (systemd / XDG)
+#  Gemini PC Agent - Non-Destructive Autostart Installer (Linux systemd / XDG; macOS launchd)
 # =============================================================================
 set -euo pipefail
 
@@ -9,7 +9,13 @@ cd "$ROOT"
 
 VENV_PY="$ROOT/.venv/bin/python"
 if [[ ! -x "$VENV_PY" ]]; then
-  VENV_PY="$(command -v python3 || true)"
+  VENV_PY=""
+  for candidate in "${GPA_PYTHON:-python3.12}" python3.13 python3.11 python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)' 2>/dev/null; then
+      VENV_PY="$(command -v "$candidate")"
+      break
+    fi
+  done
 fi
 
 ACTION=""
@@ -21,7 +27,7 @@ Usage: ./install-autostart.sh [--enable | --disable | --status] [--linger]
 
 Options:
   --enable    Install & enable user login autostart (does not kill or duplicate active services)
-  --disable   Disable & remove login autostart unit/desktop entry (NEVER stops active services or deletes data)
+  --disable   Disable & remove login autostart unit/desktop entry/LaunchAgent (NEVER stops active services or deletes data)
   --status    Show read-only autostart status (backend, path, enabled, linger)
   --linger    Explicitly run `loginctl enable-linger "$USER"` (administrator opt-in for headless boot survival)
   -h, --help  Show this help message
@@ -58,6 +64,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$ENABLE_LINGER" -eq 1 && "$(uname -s)" == "Darwin" ]]; then
+  echo "ERROR: --linger is Linux-only. macOS LaunchAgents run after user login." >&2
+  exit 1
+fi
+
 if [[ -z "$ACTION" && "$ENABLE_LINGER" -eq 0 ]]; then
   ACTION="status"
 fi
@@ -86,7 +97,11 @@ res = pos.set_autostart(Path(sys.argv[1]), True)
 print(json.dumps(res, indent=2))
 sys.exit(0 if res.get("ok") else 1)
 ' "$ROOT"
-  echo "NOTE: User-level systemd linger is opt-in. Pass --linger if you want user services to start on boot before interactive login."
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    echo "NOTE: LaunchAgent runs at the next user login. Use ./start.sh to start now."
+  else
+    echo "NOTE: User-level systemd linger is opt-in. Pass --linger if you want user services to start on boot before interactive login."
+  fi
 elif [[ "$ACTION" == "disable" ]]; then
   "$VENV_PY" -c '
 import json, sys

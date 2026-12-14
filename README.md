@@ -2,9 +2,9 @@
   <img src="assets/banner.jpg" alt="Gemini PC Agent Banner" width="100%" />
 </p>
 
-# Gemini Web → PC Agent (Windows & Linux)
+# Gemini Web → PC Agent (Windows, Linux & macOS)
 
-An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard** that lets **Gemini Web** (`gemini.google.com`) safely control your Windows PC or Linux machine: run shell commands, edit files, inspect UI, automate browsers, manage Git repositories, and bridge external MCP servers — all protected by granular security guardrails.
+An **MCP (Model Context Protocol) server + offline-first Local Admin Dashboard** that lets **Gemini Web** (`gemini.google.com`) control your Windows PC, Linux machine, or Mac: run shell commands, edit files, inspect UI, automate browsers, manage Git repositories, and bridge external MCP servers — all protected by granular security guardrails.
 
 ```
 Gemini Web (gemini.google.com)                 Your Browser (localhost ONLY)
@@ -53,6 +53,66 @@ Windows 10/11 or Linux Desktop/Headless + External MCP Hub (mcp_servers.json)
 <p align="center">
   <img src="docs/gemini-pc-agent-dashboard-light.jpg" alt="Gemini PC Agent Local Admin Dashboard (Light Mode)" width="100%" />
 </p>
+
+---
+
+## Quick Start (macOS — Apple Silicon / Intel)
+
+This fork adds native macOS support. Python **3.11–3.13** is required; Apple's
+system Python may be too old. `setup.sh` selects an installed `python3.12`,
+`python3.13`, or `python3.11`, or accepts an explicit `GPA_PYTHON` executable.
+The scripts work with the `/bin/bash` 3.2 shipped with macOS.
+
+```bash
+git clone https://github.com/rizqikevin/gemini-pc-agent.git
+cd gemini-pc-agent
+git checkout codex/macos-port
+# Install Python 3.12 from python.org, or: brew install python@3.12
+./setup.sh
+./start.sh --mode none
+./start.sh --doctor
+```
+
+Open **http://127.0.0.1:8768** and log in with the contents of `admin-token.txt`.
+Add your workspace in **Security → Profiles & Scope** and choose the tool policies
+you need; a fresh install intentionally denies tools until configured. For browser
+automation, install Chromium once with `.venv/bin/python -m playwright install chromium`.
+
+To connect Gemini Web remotely, install and sign in to Tailscale, enable HTTPS for
+your tailnet, then run `./start.sh --mode tailscale`. The bundled Tailscale app CLI
+is detected even without a command-line shim. The default `tunnel.expose=private`
+only serves your tailnet; Gemini's remote connector needs a reachable HTTPS endpoint,
+such as explicitly enabling public Funnel (`./start.sh --mode tailscale --expose public`)
+or using `./start.sh --mode cloudflare`. OAuth remains enabled by default.
+
+**Desktop permissions:** In **System Settings → Privacy & Security**, enable
+**Accessibility** for the application that launches Python (for example Terminal)
+to control the mouse, keyboard and windows, and **Screen Recording** (called
+**Screen & System Audio Recording** on some versions) for screenshots. Window
+actions use AppleScript/System Events and may request **Automation** permission on
+first use. macOS permissions belong to the launching application/executable; a
+LaunchAgent may need separate approval from a Terminal-launched agent. Restart the
+agent after changing permissions. `--doctor` checks available permissions without
+opening permission prompts; unsupported or unapproved tools are hidden.
+
+Shell, files, Git, MCP bridging and browser automation work without desktop control
+permissions. macOS desktop adapters provide Quartz display/window discovery,
+AppleScript window actions, clipboard, battery/volume, notifications and `caffeinate`
+sleep prevention. Window control depends on the target application's Accessibility
+support. The Windows-only `inspect_ui` and `click_element` UIA tools remain unavailable.
+SSH/headless sessions do not provide a controllable graphical desktop.
+
+```bash
+./start.sh --status
+./start.sh --stop
+./install-autostart.sh --enable   # install a user LaunchAgent for the next login
+./install-autostart.sh --status
+./install-autostart.sh --disable  # remove future login startup; leaves active agent alone
+```
+
+Autostart uses a user LaunchAgent, not a root daemon. No `sudo` is needed;
+`--linger` is Linux-only. Tests mock desktop actions and permission probes; CI cannot
+verify real macOS consent dialogs or every application's Accessibility behavior.
 
 ---
 
@@ -201,7 +261,7 @@ chmod +x setup.sh start.sh new-token.sh
 
 ## Verification Tests
 
-All CI and release builds share the same reusable quality gate ([`.github/workflows/security-gate.yml`](.github/workflows/security-gate.yml)) across **Windows** and **Ubuntu** (`Python 3.11 – 3.13`), plus **Browser SSRF** runtime tests (`Python 3.12` + Playwright Chromium):
+All CI and release builds share the same reusable quality gate ([`.github/workflows/security-gate.yml`](.github/workflows/security-gate.yml)) across **Windows** and **Ubuntu**, plus a dedicated **macOS** native/core/security/browser job (`Python 3.11 – 3.13`), plus **Browser SSRF** runtime tests (`Python 3.12` + Playwright Chromium):
 
 - **Core, M7 & Security Suites (Cross-Platform)**: `test_release_gate.py`, `test_platform_os.py`, `test_tailscale_isolation.py`, `test_process_supervisor.py`, `test_file_writing_compat.py`, `test_linux_parity.py`, `test_doctor.py`, `test_restart_resilience.py`, `test_package1_fresh_install.py`, `test_egress_proxy_http.py`, `test_egress_proxy_resource.py`, `test_installer_integrity.py`, `test_migration_preview.py`, `test_phase0_security.py`, `test_phase8_context.py`, `test_symlink_junction_containment.py`, `test_dns_rebinding.py`, and isolated legacy integration suites (`test_auth.py` – `test_phase7.py`).
 - **Platform-Specific Checks**: `bash -n *.sh` + POSIX guardrails run on **Linux**; PowerShell AST syntax checks (`*.ps1`) run on **Windows**.

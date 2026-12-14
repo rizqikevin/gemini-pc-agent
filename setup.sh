@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  Gemini PC Agent - First-Time Setup (Linux)
+#  Gemini PC Agent - First-Time Setup (Linux / macOS)
 #
 #  Run once after cloning/downloading:
 #      chmod +x setup.sh start.sh new-token.sh && ./setup.sh
@@ -10,26 +10,37 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
-echo "=== Gemini PC Agent Setup (Linux) ==="
+OS_NAME="$(uname -s)"
+echo "=== Gemini PC Agent Setup ($OS_NAME) ==="
 
-# 1. Verify Python 3.11+ & venv module
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "ERROR: python3 not found. Install Python 3.11+ first." >&2
+# Prefer supported interpreters over Apple's older /usr/bin/python3.
+# GPA_PYTHON can select an explicit executable, including paths with spaces.
+PYTHON_BIN="${GPA_PYTHON:-}"
+if [[ -z "$PYTHON_BIN" ]]; then
+  for candidate in python3.12 python3.13 python3.11 python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)' 2>/dev/null; then
+      PYTHON_BIN="$(command -v "$candidate")"
+      break
+    fi
+  done
+fi
+if [[ -z "$PYTHON_BIN" ]] || ! "$PYTHON_BIN" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)' 2>/dev/null; then
+  echo "ERROR: Python 3.11–3.13 is required. Set GPA_PYTHON to a supported interpreter." >&2
+  if [[ "$OS_NAME" == "Darwin" ]]; then
+    echo "       Install Python 3.12 from python.org or run: brew install python@3.12" >&2
+  fi
   exit 1
 fi
+PY_VER="$("$PYTHON_BIN" -c 'import platform; print(platform.python_version())')"
+echo "[1/5] Using Python $PY_VER ($PYTHON_BIN)"
 
-PY_OK="$(python3 -c 'import sys; print(1 if sys.version_info >= (3, 11) else 0)')"
-PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')"
-if [[ "$PY_OK" != "1" ]]; then
-  echo "ERROR: Python 3.11+ is required (found $PY_VER)." >&2
-  exit 1
-fi
-echo "[1/5] Using Python $PY_VER ($(command -v python3))"
-
-if ! python3 -m venv --help >/dev/null 2>&1 || ! python3 -m ensurepip --version >/dev/null 2>&1; then
-  PY_MM="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
-  echo "ERROR: python3-venv / ensurepip module is missing for Python $PY_MM." >&2
-  echo "       On Ubuntu/Debian/Mint run: sudo apt update && sudo apt install -y python${PY_MM}-venv" >&2
+if ! "$PYTHON_BIN" -m venv --help >/dev/null 2>&1 || ! "$PYTHON_BIN" -m ensurepip --version >/dev/null 2>&1; then
+  echo "ERROR: venv / ensurepip is missing for $PYTHON_BIN." >&2
+  if [[ "$OS_NAME" == "Darwin" ]]; then
+    echo "       Use a full Python installation from python.org or Homebrew." >&2
+  else
+    echo "       On Ubuntu/Debian/Mint install the matching python3-venv package." >&2
+  fi
   exit 1
 fi
 
@@ -37,13 +48,18 @@ fi
 VENV_PY="$ROOT/.venv/bin/python"
 if [[ ! -x "$VENV_PY" ]]; then
   echo "[2/5] Creating virtual environment (.venv)..."
-  if ! python3 -m venv "$ROOT/.venv"; then
+  if ! "$PYTHON_BIN" -m venv "$ROOT/.venv"; then
     rm -rf "$ROOT/.venv"
     echo "ERROR: Failed to create .venv." >&2
     exit 1
   fi
 else
   echo "[2/5] Virtual environment (.venv) already exists."
+fi
+
+if ! "$VENV_PY" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info < (3, 14) else 1)' 2>/dev/null; then
+  echo "ERROR: Existing .venv does not use Python 3.11–3.13. Move it aside and re-run setup." >&2
+  exit 1
 fi
 
 # 3. Install pinned dependencies and verify mcp==1.x
@@ -64,7 +80,7 @@ CREATED_FRESH_CONFIG=0
 if [[ ! -f "$ROOT/config.json" ]]; then
   "$VENV_PY" -c 'import config; config.ensure_exists()'
   CREATED_FRESH_CONFIG=1
-  echo "[4/5] Created conservative Linux-ready config.json (default_policy=deny, scope=project, tunnel.expose=private)."
+  echo "[4/5] Created conservative OS-aware config.json (default_policy=deny, scope=project, tunnel.expose=private)."
 else
   echo "[4/5] config.json already exists (kept intact)."
 fi
@@ -97,9 +113,16 @@ if [[ ! -f "$ROOT/admin-token.txt" ]]; then
 fi
 
 echo ""
-echo "--- Optional Linux Tools Check ---"
+echo "--- Optional Platform Tools Check ---"
 MISSING_GUI=()
-for cmd in tailscale cloudflared wmctrl xdotool scrot grim xclip wl-copy notify-send; do
+OPTIONAL_TOOLS=(tailscale cloudflared)
+if [[ "$OS_NAME" == "Darwin" ]]; then
+  export PATH="$PATH:/Applications/Tailscale.app/Contents/MacOS:$HOME/Applications/Tailscale.app/Contents/MacOS"
+  OPTIONAL_TOOLS+=(osascript pbcopy pbpaste screencapture)
+else
+  OPTIONAL_TOOLS+=(wmctrl xdotool scrot grim xclip wl-copy notify-send)
+fi
+for cmd in "${OPTIONAL_TOOLS[@]}"; do
   if command -v "$cmd" >/dev/null 2>&1; then
     printf "  [OK]      %s (%s)\n" "$cmd" "$(command -v "$cmd")"
   else
@@ -117,6 +140,12 @@ if [[ ${#MISSING_GUI[@]} -gt 0 ]]; then
 fi
 
 echo ""
+if [[ "$OS_NAME" == "Darwin" ]]; then
+  echo "macOS desktop tools need permissions for the app launching Python:"
+  echo "  System Settings > Privacy & Security > Accessibility and Screen Recording."
+  echo "  Window actions may also need Automation permission for System Events."
+  echo "  Restart the agent after granting permissions; ./start.sh --doctor reports readiness."
+fi
 echo "=== Setup Complete! ==="
 echo "Workspace Onboarding (Least-Privilege Default):"
 echo "  - No workspace folders are approved yet (allowed_projects = [])."

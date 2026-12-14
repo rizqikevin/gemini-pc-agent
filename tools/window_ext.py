@@ -69,7 +69,7 @@ def register(mcp) -> None:
         width: int | None = None,
         height: int | None = None,
     ) -> str:
-        """Move and/or resize a top-level window matching `title_filter` (Windows & Linux X11; limited on Wayland/headless)."""
+        """Move and/or resize a top-level window matching `title_filter` (Windows, macOS & Linux X11; limited on Wayland/headless)."""
         ok, msg = pos.resize_move_window(title_filter, x=x, y=y, width=width, height=height)
         if not ok:
             return f"ERROR: {msg}"
@@ -81,7 +81,7 @@ def register(mcp) -> None:
         title_filter: str,
         state: Literal["minimize", "maximize", "restore", "snap_left", "snap_right"],
     ) -> str:
-        """Change a window's state: minimize, maximize, restore, snap_left, or snap_right (Windows & Linux X11; limited on Wayland/headless)."""
+        """Change a window's state: minimize, maximize, restore, snap_left, or snap_right (Windows, macOS & Linux X11; limited on Wayland/headless)."""
         if state in ("snap_left", "snap_right"):
             w, h = _screen_size()
             x_pos = 0 if state == "snap_left" else w // 2

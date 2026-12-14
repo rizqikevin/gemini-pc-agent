@@ -246,7 +246,7 @@ def _check_system(
         ver_missing = True
 
     py_ver = platform.python_version()
-    sys_ok = (sys.version_info >= (3, 10)) and not ver_missing
+    sys_ok = ((3, 11) <= sys.version_info < (3, 14)) and not ver_missing
     sys_status = "PASS" if sys_ok else "WARN"
     checks.append(
         _make_check(
@@ -632,6 +632,23 @@ def _check_gui(*, caps_probe: Callable[[], dict[str, Any]]) -> list[dict[str, st
         checks.append(_make_check("GUI", "gui_backends", "WARN", detail))
     else:
         checks.append(_make_check("GUI", "gui_backends", "PASS", detail))
+    if caps.get("os_family") == "macos":
+        permissions = caps.get("permissions", {})
+        for key, label in (("accessibility", "Accessibility"), ("screen_recording", "Screen Recording")):
+            granted = permissions.get(key)
+            status = "PASS" if granted is True else "WARN"
+            detail = (
+                f"{label} permission granted"
+                if granted is True else
+                f"{label} permission {'not granted' if granted is False else 'unknown'}; "
+                "open System Settings > Privacy & Security and enable the app launching Python, then restart the agent"
+            )
+            checks.append(_make_check("GUI", f"macos_{key}", status, detail))
+        checks.append(_make_check(
+            "GUI", "macos_automation", "PASS",
+            "Window actions use System Events and may request Automation permission on first use; "
+            "this read-only check does not request permissions. Windows UIA tools are unavailable on macOS.",
+        ))
     return checks
 
 

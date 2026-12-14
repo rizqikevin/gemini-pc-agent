@@ -256,6 +256,7 @@
   }
 
   function formatAutostartBackend(backend) {
+    if (backend === "launchd") return "macOS LaunchAgent";
     if (backend === "windows_startup") return "Windows Startup";
     if (backend === "systemd_user") return "systemd --user";
     if (backend === "xdg_autostart") return "XDG Autostart";
@@ -295,18 +296,19 @@
     }
 
     const isWin = (node.platform || "windows") === "windows";
+    const isMac = node.platform === "macos";
     if ($("tskCmd")) {
       $("tskCmd").placeholder = isWin ? "PowerShell command" : "Bash command";
     }
     if ($("scopeProjects")) {
       $("scopeProjects").placeholder = isWin
         ? "C:\\Projects\\WebApp\nC:\\Projects\\Notes"
-        : "/home/user/projects/webapp\n/home/user/notes";
+        : isMac ? "/Users/user/Projects/WebApp\n/Users/user/Notes" : "/home/user/projects/webapp\n/home/user/notes";
     }
     if ($("secAllowlist")) {
       $("secAllowlist").placeholder = isWin
         ? "C:\\Projects\\MyApp\nC:\\Users\\PC\\Documents"
-        : "/home/user/projects/myapp\n/home/user/documents";
+        : isMac ? "/Users/user/Projects/MyApp\n/Users/user/Documents" : "/home/user/projects/myapp\n/home/user/documents";
     }
   }
 

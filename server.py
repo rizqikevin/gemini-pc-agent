@@ -286,7 +286,7 @@ def _require_pyautogui():
     if pyautogui is None:
         raise RuntimeError(
             "GUI automation (pyautogui) is unavailable in this session "
-            "(ensure X11/Wayland display or python3-tk/xauth is configured)."
+            "(ensure desktop session and pyautogui dependencies are available)."
         )
     return pyautogui
 
@@ -296,7 +296,7 @@ def _require_session() -> None:
     if not pos.IS_WINDOWS:
         disp = pos.ensure_display_env()
         if disp["session_type"] == "headless":
-            raise RuntimeError("No graphical display (X11/Wayland) available for GUI control.")
+            raise RuntimeError("No graphical desktop session available for GUI control.")
         return
 
     from ctypes import wintypes
@@ -813,6 +813,11 @@ def take_screenshot(
         img = pos.take_screenshot_pil(bbox=(rx, ry, rx + rw, ry + rh), all_screens=True)
     elif monitor is not None:
         if monitor == 0:
+            if pos.IS_MACOS:
+                monitors = _list_monitors()
+                if monitors:
+                    origin_x = min(bounds[0] for bounds in monitors)
+                    origin_y = min(bounds[1] for bounds in monitors)
             img = pos.take_screenshot_pil(all_screens=True)
         else:
             mons = _list_monitors()
@@ -898,7 +903,7 @@ def mouse_click(
     pg = _require_pyautogui()
     if x is not None and y is not None:
         pg.moveTo(int(x), int(y), duration=0.15)
-    pg.click(button=button, clicks=int(clicks), double=bool(double), interval=0.08)
+    pg.click(button=button, clicks=2 if double else int(clicks), interval=0.08)
     pos_xy = pg.position()
     _log("mouse_click", f"button={button} clicks={clicks} at {pos_xy[0]},{pos_xy[1]}")
     return f"clicked {button} at {pos_xy[0]},{pos_xy[1]}"
@@ -994,7 +999,7 @@ def type_text(text: str, use_clipboard: bool = True, press_enter: bool = False) 
         except Exception:
             previous = None
         pyperclip.copy(text)
-        pg.hotkey("ctrl", "v")
+        pg.hotkey("command" if pos.IS_MACOS else "ctrl", "v")
         time.sleep(0.25)
         if previous is not None:
             try:
